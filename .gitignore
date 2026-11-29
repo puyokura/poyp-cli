@@ -1,0 +1,32 @@
+# Build output
+/target/
+
+# Local scratch: unpacked specimens, decompiled bundles, repro runs
+/tmp/
+
+# Distribution specimens (never commit the analyzed package)
+*.apk
+*.apkm
+*.apks
+*.xapk
+*.idsig
+
+# Analysis record: stays local, never published
+/analysis/
+
+# Runtime state that may contain a credential
+state.json
+*.state.json
+*session*.json
+*.audit.jsonl
+
+# Host-specific agent scaffolding
+/.dsh/
+/AGENTS.md
+/.rea/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

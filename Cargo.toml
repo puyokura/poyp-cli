@@ -1,0 +1,21 @@
+[package]
+name = "poyp"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.70"
+description = "Headless CLI and MCP server for an Android prediction app's API"
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/puyokura/poyp-cli"
+keywords = ["cli", "mcp", "api-client"]
+categories = ["command-line-utilities"]
+
+[profile.release]
+strip = true
+
+[dependencies]
+ureq = { version = "2", default-features = false, features = ["tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+unicode-width = "0.1"
