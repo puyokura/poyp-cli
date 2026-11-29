@@ -14,13 +14,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 fn binary() -> PathBuf {
-    // Integration tests run next to the built binary.
-    let mut p = std::env::current_exe().expect("current exe");
-    p.pop(); // test binary name
-    if p.ends_with("deps") {
-        p.pop();
-    }
-    p.join(if cfg!(windows) { "poyp.exe" } else { "poyp" })
+    // Cargo builds the binary for integration tests and exposes its path here,
+    // which is reliable whether or not the binary lands beside the test exe.
+    PathBuf::from(env!("CARGO_BIN_EXE_poyp"))
 }
 
 struct MockServer {
