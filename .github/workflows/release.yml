@@ -1,9 +1,12 @@
-name: Release build
+name: Release
 
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -15,15 +18,15 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            artifact: poyp
+            binary: poyp
             archive: poyp-linux-x86_64.tar.gz
           - os: macos-latest
             target: aarch64-apple-darwin
-            artifact: poyp
+            binary: poyp
             archive: poyp-macos-arm64.tar.gz
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            artifact: poyp.exe
+            binary: poyp.exe
             archive: poyp-windows-x86_64.zip
     steps:
       - uses: actions/checkout@v4
@@ -39,11 +42,11 @@ jobs:
       - name: Build
         run: cargo build --release --target ${{ matrix.target }}
 
-      - name: Verify the binary runs
+      - name: Smoke test the binary
         shell: bash
         run: |
           set -euo pipefail
-          bin="target/${{ matrix.target }}/release/${{ matrix.artifact }}"
+          bin="target/${{ matrix.target }}/release/${{ matrix.binary }}"
           "$bin" version
           "$bin" help > /dev/null
           "$bin" operations > /dev/null
@@ -54,7 +57,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          cp "target/${{ matrix.target }}/release/${{ matrix.artifact }}" dist/
+          cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" dist/
           cp README.md LICENSE CHANGELOG.md dist/
           tar -czf "${{ matrix.archive }}" -C dist .
           rm -rf dist
@@ -65,7 +68,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.artifact }}" dist/
+          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.binary }}" dist/
           Copy-Item README.md, LICENSE, CHANGELOG.md dist/
           Compress-Archive -Path dist/* -DestinationPath "${{ matrix.archive }}"
           Remove-Item -Recurse -Force dist
@@ -76,3 +79,29 @@ jobs:
           name: ${{ matrix.archive }}
           path: ${{ matrix.archive }}
           if-no-files-found: error
+
+  publish:
+    name: publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download archives
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: List archives
+        run: ls -l dist
+
+      - name: Attach archives to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          # Checksums are deliberately not produced or attached.
+          gh release upload "$TAG" dist/* --clobber
