@@ -104,4 +104,23 @@ jobs:
         run: |
           set -euo pipefail
           # Checksums are deliberately not produced or attached.
+          #
+          # The tag push creates no release by itself, so publish one when it is
+          # absent and attach the archives either way. The body comes from the
+          # matching CHANGELOG section, which carries 変更点 / 新機能 / 注意点.
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            version="${TAG#v}"
+            notes="dist/release-notes.md"
+            awk -v ver="$version" '
+              BEGIN { found = 0 }
+              $0 ~ "^## \\[" ver "\\]" { found = 1; next }
+              found && /^## \[/ { exit }
+              found { print }
+            ' CHANGELOG.md > "$notes"
+            if [ ! -s "$notes" ]; then
+              echo "no CHANGELOG section for $version" >&2
+              exit 1
+            fi
+            gh release create "$TAG" --title "$TAG" --notes-file "$notes"
+          fi
           gh release upload "$TAG" dist/* --clobber
