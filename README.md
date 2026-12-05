@@ -260,7 +260,7 @@ even when the device's own access token has aged out.
 ## Development
 
 ```sh
-cargo test              # 102 tests: 74 unit + 28 integration against local mocks
+cargo test              # 103 tests: 74 unit + 29 integration against local mocks
 cargo build --release
 cargo clippy --all-targets
 ```
@@ -269,8 +269,8 @@ cargo clippy --all-targets
 confirmation gate; `tests/refresh.rs` covers renewal, rotation persistence, the
 single-send guarantee for writes, and a refused refresh token; `tests/rotation.rs`
 covers the failure modes of a rotated token — a dropped answer, four processes
-racing, `--force`, an unsendable request, and a background renewal in an idle
-MCP server. All three start a loopback HTTP server and drive the real binary,
+racing, `--force`, an unsendable request, a background renewal in an idle MCP
+server, and 25 consecutive expiry/renewal cycles with no re-import. All three start a loopback HTTP server and drive the real binary,
 including an MCP session where a slow tool must not block a later `ping`.
 
 Layout:

@@ -712,6 +712,61 @@ fn status_reports_ambiguity_and_refusal_without_values() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// 7b. Continuous operation: many expiry/renewal cycles in a row must keep the
+//     session alive with no manual re-import. This compresses the "days of use"
+//     requirement into one measurement: every cycle forces the access token to
+//     look expired, then a normal read has to succeed through a fresh rotation.
+#[test]
+fn the_session_survives_many_renewal_cycles_without_reimport() {
+    let mock = Mock::start();
+    let dir = unique_dir("soak");
+    let config = write_config(&dir, &mock);
+    let state = expired_state(&dir, &mock);
+
+    const CYCLES: usize = 25;
+    for cycle in 0..CYCLES {
+        // Force the stored access token to look expired, exactly as time does.
+        let mut current = state_json(&state);
+        current["expires_at"] = serde_json::json!(1_000);
+        std::fs::write(
+            &state,
+            serde_json::to_string_pretty(&current).expect("serialize"),
+        )
+        .expect("write state");
+
+        let out = run(&config, &state, &["fetch", "fetchMeBalances"]);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "cycle {cycle} failed: stderr={}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        // Each cycle spends exactly one grant and never reuses a used token.
+        assert_eq!(
+            mock.auth.renewals(),
+            cycle + 1,
+            "cycle {cycle} must spend exactly one grant"
+        );
+        assert_eq!(
+            mock.auth.reuse_attempts(),
+            0,
+            "cycle {cycle} reused a token"
+        );
+
+        let after = state_json(&state);
+        assert_eq!(after["refresh_token"], mock.auth.current_refresh());
+        assert!(after["refresh_intent"].is_null());
+        assert_eq!(
+            after["refresh_count"].as_u64().unwrap_or(0),
+            (cycle as u64) + 1
+        );
+    }
+
+    // Nothing needed a human: no import, no --force, no re-login.
+    assert_eq!(mock.auth.renewals(), CYCLES);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // 8. A long-running MCP server renews on its own while idle.
 #[test]
 fn the_mcp_server_renews_in_the_background_while_idle() {
