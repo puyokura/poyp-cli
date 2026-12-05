@@ -4,6 +4,25 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-05
+
+### 変更点
+
+- リフレッシュ応答を取りこぼした場合に、旧トークンを再送してセッションを焼く経路を塞いだ。送信前に試行の記録をセッションへ書き、応答が返らなければ次の実行は再送せず停止する。
+- リフレッシュの排他制御を追加した。セッションと同じ場所のロックファイルで直列化し、多重実行では 1 回だけ送信する。待った側はローテーション後のセッションを再利用する。
+- 失敗の分類を修正した。公開キー未設定や接続失敗は「未送信」として扱い、トークン拒否として記録しない。以前は設定不備でもトークンが拒否済みになり、以後の更新が全て止まった。
+- `auth status` に `refresh_unresolved` と `refresh_refused_at` を追加し、曖昧な状態と拒否を区別して出力する。
+
+### 新機能
+
+- `auth refresh --force` を追加した。曖昧な記録が残る場合でも、利用者の明示指示で 1 回だけ再送する。
+- MCP サーバー起動中は 60 秒ごとにバックグラウンドで更新する。アイドル状態でもセッションが切れない。
+
+### 注意点
+
+- 曖昧な記録が残ると、`auth refresh --force` または `auth import-adb` を実行するまで更新は止まる。これは意図した動作で、消費済みの可能性があるトークンを再送しないためである。
+- ロックは 3 分を超えると陳腐化とみなして回収する。応答の遅い環境では待ち時間が延びる。
+
 ## [0.1.0] - 2026-11-29
 
 ### 変更点
@@ -41,4 +60,5 @@ All notable changes to this project are documented here. The format follows
   `poyp operations` が各項目に付して出力する。
 - API の応答は時点依存であり、項目名は安定だが値は安定しない。
 
+[0.1.1]: https://github.com/puyokura/poyp-cli/releases/tag/v0.1.1
 [0.1.0]: https://github.com/puyokura/poyp-cli/releases/tag/v0.1.0

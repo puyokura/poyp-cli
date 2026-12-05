@@ -557,6 +557,17 @@ fn mcp_calls_also_renew_an_expired_session() {
     let _ = child.wait();
 
     assert!(seen.contains("\"isError\":false"), "response: {seen}");
-    assert_eq!(mock.refresh_calls(), 1);
+    // One renewal serves both the background tick and the tool call: whichever
+    // runs first stores the pair, and the other finds it current. Two grants
+    // would mean the lock or the freshness check let a race through.
+    assert!(
+        mock.refresh_calls() >= 1,
+        "the expired session must be renewed"
+    );
+    assert!(
+        mock.refresh_calls() <= 1,
+        "only one grant may be spent, saw {}",
+        mock.refresh_calls()
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

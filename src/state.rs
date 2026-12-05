@@ -33,6 +33,29 @@ pub struct State {
     /// How many times this state has been refreshed, for a status readout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh_count: Option<u32>,
+    /// Write-ahead record of a renewal that is in flight or was left ambiguous.
+    /// Present until a response (or a refusal) resolves it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_intent: Option<RefreshIntent>,
+    /// Unix seconds of the last refresh the service refused. A refused token
+    /// is dead, so later commands stop resending it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_refused_at: Option<i64>,
+}
+
+/// What was true when a renewal request left this host.
+///
+/// The auth service rotates the refresh token on use, so a request whose
+/// response never arrives leaves the host unable to tell whether the token
+/// still works. `refresh_count_before` is the identity of the token that was
+/// sent: only a successful renewal bumps the count, so an unchanged count
+/// means the stored token is still the one that may have been consumed.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RefreshIntent {
+    /// Unix seconds at which the request was written ahead.
+    pub started_at: i64,
+    /// `refresh_count` as it stood before the request was sent.
+    pub refresh_count_before: u32,
 }
 
 impl State {
@@ -77,6 +100,12 @@ impl State {
     /// Seconds until expiry, when known.
     pub fn seconds_left(&self, now: i64) -> Option<i64> {
         self.expires_at.map(|e| e - now)
+    }
+
+    /// True when a renewal was sent but never resolved: the response was lost,
+    /// or the process died between sending and saving.
+    pub fn has_unresolved_refresh(&self) -> bool {
+        self.refresh_intent.is_some()
     }
 }
 
@@ -146,6 +175,8 @@ mod tests {
             token_kind: Some("jwt".into()),
             refreshed_at: Some(2),
             refresh_count: Some(1),
+            refresh_intent: None,
+            refresh_refused_at: None,
         };
         let text = serde_json::to_string(&state).unwrap();
         let back: State = serde_json::from_str(&text).unwrap();

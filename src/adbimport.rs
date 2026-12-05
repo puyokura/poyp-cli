@@ -344,6 +344,8 @@ pub fn import_with_options(client: &Client, opts: &AdbOptions<'_>) -> AppResult<
         token_kind: Some(crate::auth::shape(&session.access_token).kind.to_string()),
         refreshed_at: None,
         refresh_count: None,
+        refresh_intent: None,
+        refresh_refused_at: None,
     };
 
     if stale {

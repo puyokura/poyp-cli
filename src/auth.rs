@@ -198,6 +198,8 @@ pub fn import(
         token_kind: Some(token_shape.kind.to_string()),
         refreshed_at: None,
         refresh_count: None,
+        refresh_intent: None,
+        refresh_refused_at: None,
     };
     if !dry_run {
         state.save(&client.config.state_path)?;
@@ -287,13 +289,26 @@ pub fn needs_refresh(state: &State) -> bool {
 
 /// Exchange a refresh token for a new session and persist it atomically.
 ///
-/// The response replaces both tokens: the auth service rotates the refresh
-/// token, so the new one is written before anything else uses it.
+/// Order of operations, and why each step exists:
+///
+/// 1. Take the cross-process lock, so two commands cannot both send a grant
+///    for the same token.
+/// 2. Re-read the state from disk. Whoever held the lock before may have just
+///    renewed, and the in-memory copy is then stale.
+/// 3. If a previous attempt left an unresolved intent, stop instead of sending:
+///    that token may already be consumed, and sending it again is exactly what
+///    burns the session.
+/// 4. Write the intent to disk *before* the request leaves. If this process
+///    dies mid-flight, the next run sees the record and refuses to resend.
+/// 5. Send once, with no retry.
+/// 6. Persist the rotated pair before returning, so a caller that stops here
+///    has already stored it.
 pub fn refresh(client: &Client, dry_run: bool) -> AppResult<RefreshReport> {
     let state = &client.state;
     let Some(refresh_token) = state.refresh_token.clone() else {
         return Err(AppError::auth(
-            "no refresh token is stored; run `auth import-token --refresh-token ...`              or `auth import-adb`",
+            "no refresh token is stored; run `auth import-token --refresh-token ...` \
+             or `auth import-adb`",
         ));
     };
     if refresh_token.trim().is_empty() {
@@ -311,17 +326,126 @@ pub fn refresh(client: &Client, dry_run: bool) -> AppResult<RefreshReport> {
         });
     }
 
-    let next = exchange(client, &refresh_token, state)?;
-    next.save(&client.config.state_path)?;
-    Ok(RefreshReport {
-        dry_run: false,
-        refreshed: true,
-        skipped_fresh: false,
-        access_length: next.access_token.len(),
-        refresh_length: next.refresh_token.as_deref().map(str::len).unwrap_or(0),
-        expires_at: next.expires_at,
-        state_path: client.config.state_path.clone(),
-    })
+    refresh_locked(client, false)
+}
+
+/// The real renewal, with the lock held and a deliberate override available.
+///
+/// `force` is the operator's way out of an ambiguous intent: it says "I know
+/// the previous attempt may have consumed this token; send anyway". Nothing
+/// else bypasses the guard.
+fn refresh_locked(client: &Client, force: bool) -> AppResult<RefreshReport> {
+    let _lock = crate::lock::Lock::acquire(&client.config.state_path)?;
+
+    // Step 2: the file, not the copy this process started with.
+    let current = State::load(&client.config.state_path)?;
+    let Some(refresh_token) = current.refresh_token.clone() else {
+        return Err(AppError::auth("no refresh token is stored"));
+    };
+
+    // Step 2b: someone else may have renewed while this process waited for the
+    // lock. Their token is now the only live one, so sending this one would
+    // either fail or burn the series. Report the stored session instead.
+    if !force && current.access_token != client.state.access_token && !needs_refresh(&current) {
+        return Ok(RefreshReport {
+            dry_run: false,
+            refreshed: false,
+            skipped_fresh: true,
+            access_length: current.access_token.len(),
+            refresh_length: current.refresh_token.as_deref().map(str::len).unwrap_or(0),
+            expires_at: current.expires_at,
+            state_path: client.config.state_path.clone(),
+        });
+    }
+
+    // Step 3: an unresolved intent blocks the send.
+    if !force {
+        if let Some(intent) = current.refresh_intent.as_ref() {
+            // A successful renewal bumps the count and clears the intent, so
+            // an unchanged count proves the stored token is the one that was
+            // sent and may have been consumed.
+            if intent.refresh_count_before == current.refresh_count.unwrap_or(0) {
+                return Err(AppError::not_sent(format!(
+                    "a renewal sent {}s ago never received a response, so the stored \
+                     refresh token may already be consumed; refusing to send it again. \
+                     Run `auth status --verify`: if the access token still works, keep using \
+                     it; otherwise take a fresh session with `auth import-adb`, or send once \
+                     more deliberately with `auth refresh --force`",
+                    now_secs() - intent.started_at
+                )));
+            }
+            // The count moved on, so a later renewal already succeeded and its
+            // token is in the file. Drop the stale record and continue.
+        }
+    }
+
+    // Step 4a: refuse before writing the intent when the request cannot
+    // leave. A configuration fault is not an ambiguous attempt.
+    if client.config.publishable_key.trim().is_empty() {
+        return Err(AppError::usage(
+            "no publishable key is configured, and the auth service requires one; \
+             set `publishable_key` in config.toml or POYP_PUBLISHABLE_KEY",
+        ));
+    }
+
+    // Step 4b: write the intent before the request can leave.
+    let mut pending = current.clone();
+    pending.refresh_intent = Some(crate::state::RefreshIntent {
+        started_at: now_secs(),
+        refresh_count_before: current.refresh_count.unwrap_or(0),
+    });
+    pending.save(&client.config.state_path)?;
+
+    // Step 5: one attempt, no retry.
+    let outcome = exchange(client, &refresh_token, &current);
+    match outcome {
+        Ok(next) => {
+            // Step 6: the rotation is stored before this function returns.
+            next.save(&client.config.state_path)?;
+            Ok(RefreshReport {
+                dry_run: false,
+                refreshed: true,
+                skipped_fresh: false,
+                access_length: next.access_token.len(),
+                refresh_length: next.refresh_token.as_deref().map(str::len).unwrap_or(0),
+                expires_at: next.expires_at,
+                state_path: client.config.state_path.clone(),
+            })
+        }
+        Err(e) => {
+            // The intent must survive only when the token might have been
+            // consumed. Three cases differ, and conflating them either burns
+            // the session or deadlocks it:
+            //
+            // * Auth (2): the service answered and refused. The token is dead
+            //   either way, so the intent is cleared and the refusal recorded.
+            // * NotSent (3): the request never left this host. The token was
+            //   not consumed, so keeping the intent would block a safe retry.
+            // * Unknown/Api: the request may have reached the service. Keep the
+            //   intent; that is what stops the next run from resending.
+            if e.exit == Exit::Auth {
+                let mut refused = State::load(&client.config.state_path)?;
+                refused.refresh_intent = None;
+                refused.refresh_refused_at = Some(now_secs());
+                let _ = refused.save(&client.config.state_path);
+            } else if e.exit == Exit::NotSent || e.exit == Exit::Usage {
+                // Nothing left this host, so the token cannot have been
+                // consumed and the next attempt must be allowed.
+                let mut safe = State::load(&client.config.state_path)?;
+                safe.refresh_intent = None;
+                let _ = safe.save(&client.config.state_path);
+            }
+            Err(e)
+        }
+    }
+}
+
+/// Force a renewal even when a previous attempt left an ambiguous intent.
+pub fn refresh_force(client: &Client, dry_run: bool) -> AppResult<RefreshReport> {
+    if dry_run {
+        return refresh(client, true);
+    }
+    refresh_locked(client, true)
 }
 
 /// Perform the grant and return the state to persist, without writing it.
@@ -330,7 +454,10 @@ pub fn refresh(client: &Client, dry_run: bool) -> AppResult<RefreshReport> {
 /// token that is not yet in the state file.
 pub fn exchange(client: &Client, refresh_token: &str, previous: &State) -> AppResult<State> {
     if client.config.publishable_key.trim().is_empty() {
-        return Err(AppError::auth(
+        // A missing key is a local configuration fault, not a refused credential.
+        // Classifying it as Auth would mark the stored token refused and stop
+        // every later attempt, which is exactly the dead end this fix removes.
+        return Err(AppError::usage(
             "no publishable key is configured, and the auth service requires one; \
              set `publishable_key` in config.toml or POYP_PUBLISHABLE_KEY",
         ));
@@ -388,6 +515,10 @@ pub fn exchange(client: &Client, refresh_token: &str, previous: &State) -> AppRe
         token_kind: Some(shape(access).kind.to_string()),
         refreshed_at: Some(now_secs()),
         refresh_count: Some(previous.refresh_count.unwrap_or(0).saturating_add(1)),
+        // The response resolved the intent: the new token is now the only one
+        // the service will accept, and the record of the attempt is obsolete.
+        refresh_intent: None,
+        refresh_refused_at: None,
     })
 }
 
@@ -419,8 +550,31 @@ fn refresh_error(body: &str) -> String {
 /// is never a retry of a request that already failed, so a write cannot be
 /// replayed because of a token problem: `None` means "use the stored state
 /// as-is", `Some((state, report))` means "the file was rewritten; use this".
+///
+/// Two outcomes are deliberate:
+///
+/// * A refused refresh token is an `Auth` error and nothing is sent.
+/// * An unresolved earlier attempt is a `NotSent` error and nothing is sent.
+///
+/// Neither is a hard failure the caller should treat as "no session"; both say
+/// *no request was sent*, which is what a write needs to hear.
 pub fn ensure_state(client: &Client) -> AppResult<Option<(State, RefreshReport)>> {
-    if !needs_refresh(&client.state) {
+    // Read the file: another process may already have renewed while this one
+    // was starting up.
+    let on_disk = State::load(&client.config.state_path).unwrap_or_default();
+    if !needs_refresh(&on_disk) {
+        if on_disk.access_token != client.state.access_token {
+            let report = RefreshReport {
+                dry_run: false,
+                refreshed: false,
+                skipped_fresh: true,
+                access_length: on_disk.access_token.len(),
+                refresh_length: on_disk.refresh_token.as_deref().map(str::len).unwrap_or(0),
+                expires_at: on_disk.expires_at,
+                state_path: client.config.state_path.clone(),
+            };
+            return Ok(Some((on_disk, report)));
+        }
         return Ok(None);
     }
     let report = refresh(client, false)?;
@@ -445,6 +599,11 @@ pub struct StatusReport {
     pub refresh_count: Option<u32>,
     /// True when the stored token is expired or inside the renewal margin.
     pub renewal_due: bool,
+    /// True when a renewal was sent but never resolved, so the stored refresh
+    /// token may already be consumed.
+    pub refresh_unresolved: bool,
+    /// Unix seconds of the last refusal, when the service rejected the token.
+    pub refresh_refused_at: Option<i64>,
 }
 
 impl StatusReport {
@@ -462,6 +621,8 @@ impl StatusReport {
             "renewable": self.refresh_present,
             "refreshed_at": self.refreshed_at,
             "refresh_count": self.refresh_count,
+            "refresh_unresolved": self.refresh_unresolved,
+            "refresh_refused_at": self.refresh_refused_at,
             "state_path": self.state_path.display().to_string(),
             "verified": self.verified,
             "verify_status": self.verify_status,
@@ -486,6 +647,8 @@ pub fn status(client: &Client, verify: bool) -> AppResult<StatusReport> {
         refreshed_at: state.refreshed_at,
         refresh_count: state.refresh_count,
         renewal_due: needs_refresh(state),
+        refresh_unresolved: state.has_unresolved_refresh(),
+        refresh_refused_at: state.refresh_refused_at,
     };
     if verify && report.present {
         let verdict = validate(client, &state.access_token)?;

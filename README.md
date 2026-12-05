@@ -104,8 +104,9 @@ The auth service issues an access token with a one-hour lifetime plus a
 refresh token. This client renews itself:
 
 - before any operation whose stored token is expired or expiring within 90
-  seconds (the same margin the app's own client uses), and
-- on `auth refresh`.
+  seconds (the same margin the app's own client uses),
+- on `auth refresh`,
+- and, while an MCP server is running, in the background every 60 seconds.
 
 The renewal is a single `POST {auth}/token?grant_type=refresh_token`, and the
 returned pair replaces the stored pair atomically. The auth service rotates the
@@ -121,6 +122,40 @@ poyp auth refresh            # renew now if due, otherwise report "not due"
 poyp auth refresh --force    # renew even when the session is still valid
 poyp auth refresh --dry-run  # report what would happen; sends nothing
 ```
+
+#### Why a lost response does not burn the session
+
+The refresh token is single-use: the service consumes it and answers with the
+next one. If that answer never arrives, this host cannot know whether the token
+was consumed. Resending it would either fail or kill the series.
+
+The client therefore writes the attempt to the session file *before* the
+request leaves. If no answer comes back, the record stays behind, and the next
+command refuses to resend the token:
+
+```
+error: a renewal sent 120s ago never received a response, so the stored
+refresh token may already be consumed; refusing to send it again.
+```
+
+That refusal is exit `3` — nothing was sent — not a dead end. Three outcomes are
+kept apart:
+
+| outcome | exit | what the client does |
+|---|---|---|
+| the service refused the token | `2` | clears the record, marks the token refused, stops |
+| the request never left (connect failure, missing key) | `1` / `3` | clears the record, so a retry is allowed |
+| the answer was lost mid-flight | `3` then `4` | keeps the record and refuses to resend |
+
+When the record blocks you, `auth status` shows `refresh_unresolved: true`. If
+the access token still works, keep using it. Otherwise take a fresh session with
+`auth import-adb`. `auth refresh --force` sends the token once more on your
+explicit instruction, knowing it may already be dead.
+
+Concurrent commands cannot race either: a lock beside the session file lets one
+process renew while the others wait, then find the session already renewed.
+A stale lock is reclaimed after three minutes.
+
 
 ### Taking a session from a device
 
@@ -200,6 +235,8 @@ client renews the access token on its own. In practice:
 |---|---|
 | normal use | nothing; renewal happens before the request |
 | `auth status` shows `renewal_due: true` | `poyp auth refresh` |
+| `auth status` shows `refresh_unresolved: true` | a renewal's answer was lost; use the access token while it lasts, then `poyp auth import-adb`, or `auth refresh --force` to send once more |
+| a command is refused because another process is renewing | wait a moment and run it again |
 | `401`, `auth status --verify` exits 2, `renewable: false` | no refresh token is stored; take one again |
 | the refresh token itself is refused | `poyp auth import-adb` (the device session is usually still live) |
 | the device is signed out too | open the app and sign in once, then `poyp auth import-adb` |
@@ -216,20 +253,25 @@ even when the device's own access token has aged out.
 - The API responses are point-in-time; field names are stable, values are not.
 - A refused refresh token is reported as exit `2` and no API request is sent. A
   write is never replayed because of a token problem.
+- A renewal whose answer never arrived blocks further renewals until a human
+  decides, because resending a possibly-consumed token is what kills the
+  session. The record is in the session file, so the decision survives restarts.
 
 ## Development
 
 ```sh
-cargo test              # 86 tests: 68 unit + 18 integration against local mocks
+cargo test              # 102 tests: 74 unit + 28 integration against local mocks
 cargo build --release
 cargo clippy --all-targets
 ```
 
 `tests/mock_server.rs` covers request classification, exit codes, and the
 confirmation gate; `tests/refresh.rs` covers renewal, rotation persistence, the
-single-send guarantee for writes, and a refused refresh token. Both start a
-loopback HTTP server and drive the real binary against it, including an MCP
-session where a slow tool must not block a later `ping`.
+single-send guarantee for writes, and a refused refresh token; `tests/rotation.rs`
+covers the failure modes of a rotated token — a dropped answer, four processes
+racing, `--force`, an unsendable request, and a background renewal in an idle
+MCP server. All three start a loopback HTTP server and drive the real binary,
+including an MCP session where a slow tool must not block a later `ping`.
 
 Layout:
 
@@ -241,6 +283,7 @@ src/http.rs       one request, explicit timeout, no retry
 src/routes.rs     the route table
 src/ops.rs        query keys and body shapes per operation
 src/auth.rs       token validation, renewal, storage, status
+src/lock.rs       cross-process exclusive lock around renewal
 src/adbimport.rs  `auth import-adb`
 src/doctor.rs     diagnostics
 src/tool.rs       operation catalog shared by CLI and MCP

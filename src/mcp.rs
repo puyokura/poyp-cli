@@ -39,6 +39,15 @@ pub fn serve(client: Client) -> std::io::Result<()> {
     let writer = Arc::new(Mutex::new(io::stdout()));
     let (job_tx, job_rx) = channel::<CallJob>();
 
+    // A long-lived server must not die while idle: an access token lasts an
+    // hour, and a client that connects once and asks again tomorrow would find
+    // an expired session. Renew in the background while the process lives, so
+    // the stored session stays current without any request in flight.
+    let renewal = {
+        let renew_config = client.config.clone();
+        thread::spawn(move || renewal_loop(renew_config))
+    };
+
     let worker = {
         let worker_client = client.clone();
         let worker_writer = writer.clone();
@@ -155,7 +164,69 @@ pub fn serve(client: Client) -> std::io::Result<()> {
     // the process exits; otherwise piped batches lose their late responses.
     drop(job_tx);
     let _ = worker.join();
+    let _ = renewal;
     Ok(())
+}
+
+/// How often the background renewal looks at the stored session.
+const RENEW_TICK: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Renew the stored session when it is near expiry, for the life of the server.
+///
+/// Every step is the same code the CLI uses, including the lock and the
+/// ambiguity guard, so a background renewal cannot burn a session that a
+/// foreground command is already renewing. Failures are reported once on
+/// stderr and then the loop keeps waiting: a transient network fault must not
+/// end the server.
+fn renewal_loop(config: crate::config::Config) {
+    let mut last_error: Option<String> = None;
+    loop {
+        let state = match crate::state::State::load(&config.state_path) {
+            Ok(s) => s,
+            Err(e) => {
+                let text = e.message;
+                if last_error.as_deref() != Some(text.as_str()) {
+                    eprintln!("mcp: cannot read the session file: {text}");
+                    last_error = Some(text);
+                }
+                continue;
+            }
+        };
+        if !crate::auth::needs_refresh(&state) {
+            // Nothing due: wait for the next tick. The first tick happens
+            // immediately, so a server started on an expired session renews at
+            // once instead of idling for a full period.
+            thread::sleep(RENEW_TICK);
+            continue;
+        }
+        let client = Client::new(config.clone(), state);
+        match crate::auth::refresh(&client, false) {
+            Ok(report) => {
+                eprintln!(
+                    "mcp: renewed the session in the background ({} chars, {})",
+                    report.access_length,
+                    report
+                        .expires_at
+                        .map(|e| format!("expires_at {e}"))
+                        .unwrap_or_else(|| "expiry unknown".into())
+                );
+                last_error = None;
+                thread::sleep(RENEW_TICK);
+            }
+            Err(e) => {
+                // NotSent means an earlier attempt is unresolved: stop trying
+                // until a human looks, because every retry risks the token.
+                if last_error.as_deref() != Some(e.message.as_str()) {
+                    eprintln!("mcp: background renewal stopped: {}", e.message);
+                    last_error = Some(e.message.clone());
+                }
+                if e.exit == crate::error::Exit::NotSent {
+                    return;
+                }
+                thread::sleep(RENEW_TICK);
+            }
+        }
+    }
 }
 
 fn ok(id: Value, result: Value) -> Value {

@@ -625,9 +625,11 @@ fn auth_refresh(ctx: &Ctx, args: &[String]) -> AppResult<()> {
         }
     }
 
-    // Without --force, a session that is still comfortably valid is left alone
-    // so an ordinary command never spends a refresh for nothing.
-    if !force && !dry_run && !auth::needs_refresh(&ctx.client.state) {
+    // A session that is still comfortably valid is left alone so an ordinary
+    // command never spends a refresh for nothing. --force overrides both that
+    // check and the ambiguity guard inside the refresh itself.
+    let on_disk = State::load(&ctx.client.config.state_path).unwrap_or_default();
+    if !force && !dry_run && !auth::needs_refresh(&on_disk) {
         let report = auth::status(&ctx.client, false)?;
         if ctx.table {
             let mut t = Table::new(vec!["field".into(), "value".into()]);
@@ -655,7 +657,11 @@ fn auth_refresh(ctx: &Ctx, args: &[String]) -> AppResult<()> {
         return Ok(());
     }
 
-    let report = auth::refresh(&ctx.client, dry_run)?;
+    let report = if force {
+        auth::refresh_force(&ctx.client, dry_run)?
+    } else {
+        auth::refresh(&ctx.client, dry_run)?
+    };
     if ctx.table {
         let mut t = Table::new(vec!["field".into(), "value".into()]);
         t.push(vec!["dry_run".into(), report.dry_run.to_string()]);

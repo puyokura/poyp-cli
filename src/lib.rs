@@ -9,6 +9,7 @@ pub mod config;
 pub mod doctor;
 pub mod error;
 pub mod http;
+pub mod lock;
 pub mod mcp;
 pub mod ops;
 pub mod routes;
