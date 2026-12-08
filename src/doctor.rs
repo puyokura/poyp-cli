@@ -126,6 +126,24 @@ pub fn run(client: &Client) -> AppResult<Report> {
         }),
     }
 
+    // A missing auth key makes renewal impossible, and the failure otherwise
+    // only shows up as an unexplained 401 on an expired session.
+    checks.push(Check {
+        name: "publishable_key",
+        level: if client.config.publishable_key.trim().is_empty() {
+            Level::Warn
+        } else {
+            Level::Ok
+        },
+        detail: if client.config.publishable_key.trim().is_empty() {
+            "absent; session renewal cannot run (set publishable_key or POYP_PUBLISHABLE_KEY)"
+                .into()
+        } else {
+            format!("configured ({} chars)", client.config.publishable_key.len())
+        },
+        status: None,
+    });
+
     let state_ok = client.config.state_path.exists();
     if state_ok {
         let state = &client.state;

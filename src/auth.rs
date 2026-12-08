@@ -343,6 +343,17 @@ fn refresh_locked(client: &Client, force: bool) -> AppResult<RefreshReport> {
         return Err(AppError::auth("no refresh token is stored"));
     };
 
+    // Step 2a: a refused token is dead. Sending it again cannot succeed and
+    // only churns the service, so stop until a new session is imported.
+    if !force {
+        if let Some(refused_at) = current.refresh_refused_at {
+            return Err(AppError::auth(format!(
+                "the stored refresh token was refused at {refused_at}; take a new session with \
+                 `auth import-adb` (or resend once deliberately with `auth refresh --force`)"
+            )));
+        }
+    }
+
     // Step 2b: someone else may have renewed while this process waited for the
     // lock. Their token is now the only live one, so sending this one would
     // either fail or burn the series. Report the stored session instead.
@@ -604,6 +615,9 @@ pub struct StatusReport {
     pub refresh_unresolved: bool,
     /// Unix seconds of the last refusal, when the service rejected the token.
     pub refresh_refused_at: Option<i64>,
+    /// Why renewal cannot run right now, when it cannot. `None` means a
+    /// renewal would be attempted.
+    pub renewal_blocked: Option<&'static str>,
 }
 
 impl StatusReport {
@@ -618,16 +632,36 @@ impl StatusReport {
             "expires_at": self.expires_at,
             "seconds_left": self.seconds_left,
             "renewal_due": self.renewal_due,
-            "renewable": self.refresh_present,
+            "renewable": self.refresh_present && self.renewal_blocked.is_none(),
             "refreshed_at": self.refreshed_at,
             "refresh_count": self.refresh_count,
             "refresh_unresolved": self.refresh_unresolved,
             "refresh_refused_at": self.refresh_refused_at,
+            "renewal_blocked": self.renewal_blocked,
             "state_path": self.state_path.display().to_string(),
             "verified": self.verified,
             "verify_status": self.verify_status,
         })
     }
+}
+
+/// Why a renewal cannot run right now, if it cannot.
+///
+/// Three blocks are possible, and each has a different fix:
+/// a missing auth key (configuration), a token the service already refused
+/// (take a new session), and an unresolved earlier attempt (decide with
+/// `--force` or import again).
+pub fn renewal_blocked(publishable_key: &str, state: &State) -> Option<&'static str> {
+    if publishable_key.trim().is_empty() {
+        return Some("no publishable key configured");
+    }
+    if state.refresh_refused_at.is_some() {
+        return Some("the stored refresh token was refused");
+    }
+    if state.has_unresolved_refresh() {
+        return Some("an earlier renewal never received a response");
+    }
+    None
 }
 
 /// Report on the stored session without printing any of its values.
@@ -649,6 +683,7 @@ pub fn status(client: &Client, verify: bool) -> AppResult<StatusReport> {
         renewal_due: needs_refresh(state),
         refresh_unresolved: state.has_unresolved_refresh(),
         refresh_refused_at: state.refresh_refused_at,
+        renewal_blocked: renewal_blocked(&client.config.publishable_key, state),
     };
     if verify && report.present {
         let verdict = validate(client, &state.access_token)?;

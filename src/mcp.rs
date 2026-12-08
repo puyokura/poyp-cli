@@ -192,7 +192,9 @@ fn renewal_loop(config: crate::config::Config) {
                 continue;
             }
         };
-        if !crate::auth::needs_refresh(&state) {
+        // Do not attempt a renewal the client already knows cannot work.
+        let blocked = crate::auth::renewal_blocked(&config.publishable_key, &state);
+        if blocked.is_none() && !crate::auth::needs_refresh(&state) {
             // Nothing due: wait for the next tick. The first tick happens
             // immediately, so a server started on an expired session renews at
             // once instead of idling for a full period.

@@ -4,6 +4,26 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-08
+
+### 変更点
+
+- `auth status` に `renewal_blocked` を追加した。更新が実行できない理由を「公開キー未設定」「拒否済み」「応答未解決」で区別し、`renewable` もその判定に従うようにした。以前は送れない状態でも `renewable: true` を返していた。
+- 拒否済みのリフレッシュトークンを再送しないようにした。以前は拒否時刻を記録するだけで、認証系コマンドのたびに死んだトークンを送っていた。`auth refresh --force` を付けたときだけ 1 回送る。
+- `doctor` に `publishable_key` 検査を追加した。鍵が無いと更新が実行できないことを、状態ファイルの警告としてではなく独立した検査項目として示す。
+- MCP のバックグラウンド更新が、既知のブロック要因があるときは送らないようにした。
+- リリースワークフローのリリースノートがリリース添付に巻き込まれる経路を修正した。
+
+### 新機能
+
+- `auth status` の `renewal_blocked` により、更新できない理由と復旧手段を 1 コマンドで確認できる。
+- `doctor` の `publishable_key` 検査で、更新不能の原因を設定側とトークン側に切り分けられる。
+
+### 注意点
+
+- `auth refresh` は拒否済みトークンに対してはローカルで停止し、HTTP 要求を送らない。送信を強制するのは `--force` のみ。
+- 公開キーは引き続き `config.toml` か `POYP_PUBLISHABLE_KEY` で与える。バイナリには埋め込んでいない。
+
 ## [0.1.1] - 2026-12-05
 
 ### 変更点
@@ -60,5 +80,6 @@ All notable changes to this project are documented here. The format follows
   `poyp operations` が各項目に付して出力する。
 - API の応答は時点依存であり、項目名は安定だが値は安定しない。
 
+[0.1.2]: https://github.com/puyokura/poyp-cli/releases/tag/v0.1.2
 [0.1.1]: https://github.com/puyokura/poyp-cli/releases/tag/v0.1.1
 [0.1.0]: https://github.com/puyokura/poyp-cli/releases/tag/v0.1.0

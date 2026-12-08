@@ -110,7 +110,7 @@ jobs:
           # matching CHANGELOG section, which carries 変更点 / 新機能 / 注意点.
           if ! gh release view "$TAG" > /dev/null 2>&1; then
             version="${TAG#v}"
-            notes="dist/release-notes.md"
+            notes="$(mktemp)"
             awk -v ver="$version" '
               BEGIN { found = 0 }
               $0 ~ "^## \\[" ver "\\]" { found = 1; next }

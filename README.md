@@ -234,9 +234,12 @@ client renews the access token on its own. In practice:
 | situation | what to do |
 |---|---|
 | normal use | nothing; renewal happens before the request |
+| `auth status` shows `renewal_blocked` | read the reason: a missing key is configuration, a refused token needs `auth import-adb`, an unresolved attempt needs `--force` or a re-import |
 | `auth status` shows `renewal_due: true` | `poyp auth refresh` |
 | `auth status` shows `refresh_unresolved: true` | a renewal's answer was lost; use the access token while it lasts, then `poyp auth import-adb`, or `auth refresh --force` to send once more |
 | a command is refused because another process is renewing | wait a moment and run it again |
+| `401`, `renewal_blocked: "the stored refresh token was refused"` | the token is dead; take a new session with `auth import-adb` |
+| `401`, `renewal_blocked: "no publishable key configured"` | set `publishable_key` or `POYP_PUBLISHABLE_KEY` |
 | `401`, `auth status --verify` exits 2, `renewable: false` | no refresh token is stored; take one again |
 | the refresh token itself is refused | `poyp auth import-adb` (the device session is usually still live) |
 | the device is signed out too | open the app and sign in once, then `poyp auth import-adb` |
