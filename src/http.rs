@@ -47,9 +47,16 @@ impl Response {
 
 #[derive(Debug, Clone)]
 pub struct Transport {
-    agent: Agent,
+    /// Agent for requests that go straight out.
+    direct: Agent,
+    /// Agent for `https:` targets through a proxy, when one was configured.
+    https_proxied: Option<Agent>,
+    /// Agent for `http:` targets through a proxy.
+    http_proxied: Option<Agent>,
     timeout: Duration,
     pub client_info: String,
+    /// What the environment asked for, for the doctor to report.
+    pub proxy: crate::proxy::Plan,
 }
 
 /// Everything the wire needs to know about an outgoing call.
@@ -65,20 +72,66 @@ pub struct Call {
 
 impl Transport {
     pub fn new(timeout_secs: u64, client_info: String) -> Self {
-        let agent: Agent = AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(15))
-            .build();
-        Self {
-            agent,
-            timeout: Duration::from_secs(timeout_secs.clamp(1, 600)),
+        Self::from_env(
+            timeout_secs,
             client_info,
+            &crate::proxy::Env::from_process(),
+        )
+    }
+
+    /// Build with an explicit environment snapshot, so tests can drive the
+    /// selection without touching the process environment.
+    pub fn from_env(timeout_secs: u64, client_info: String, env: &crate::proxy::Env) -> Self {
+        let seconds = timeout_secs.clamp(1, 600);
+        let timeout = Duration::from_secs(seconds);
+        let base = || {
+            AgentBuilder::new()
+                .timeout_connect(Duration::from_secs(15))
+                .build()
+        };
+
+        // A value the HTTP stack rejects is dropped: a broken variable must
+        // degrade to a direct connection, not break every request.
+        let plan = crate::proxy::Plan::build(env, |value| ureq::Proxy::new(value).is_ok());
+        let build = |choice: &crate::proxy::Choice| {
+            ureq::Proxy::new(&choice.url).ok().map(|proxy| {
+                AgentBuilder::new()
+                    .timeout_connect(Duration::from_secs(15))
+                    .proxy(proxy)
+                    .build()
+            })
+        };
+
+        Self {
+            direct: base(),
+            https_proxied: plan.https.as_ref().and_then(build),
+            http_proxied: plan.http.as_ref().and_then(build),
+            timeout,
+            client_info,
+            proxy: plan,
+        }
+    }
+
+    /// The agent a target should use, honouring `no_proxy`.
+    fn agent_for(&self, url: &str) -> &Agent {
+        let choice = self.proxy.for_url(url);
+        match choice {
+            Some(_) => {
+                let proxied = if url.starts_with("https:") {
+                    self.https_proxied.as_ref()
+                } else {
+                    self.http_proxied.as_ref()
+                };
+                proxied.unwrap_or(&self.direct)
+            }
+            None => &self.direct,
         }
     }
 
     /// Send exactly one request. The caller decides whether a failure is
     /// retryable; this function never retries.
     pub fn send(&self, call: &Call) -> AppResult<Response> {
-        let mut req = self.agent.request(&call.method, &call.url);
+        let mut req = self.agent_for(&call.url).request(&call.method, &call.url);
         req = req.set("Accept", "application/json");
         req = req.set("x-client-info", &self.client_info);
         req = req.timeout(self.timeout);
@@ -142,6 +195,9 @@ fn transport_failure(call: &Call, err: ureq::Transport) -> AppError {
 /// every method is safely retryable. Any later failure is only ambiguous for a
 /// write; a read can be repeated without consequences.
 fn classify_transport(method: &str, url: &str, text: &str) -> AppError {
+    // A rejected proxy credential is decided before the proxy forwards
+    // anything, so the request never reached the origin: retryable for any
+    // method, including a write.
     let phase_connect = [
         "Connection Failed",
         "dns",
@@ -150,6 +206,8 @@ fn classify_transport(method: &str, url: &str, text: &str) -> AppError {
         "tls",
         "resolve",
         "Connect error",
+        "proxy credentials",
+        "Proxy credentials",
     ]
     .iter()
     .any(|needle| text.contains(needle));

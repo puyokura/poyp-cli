@@ -1,6 +1,6 @@
 [package]
 name = "poyp"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2021"
 rust-version = "1.70"
 description = "Headless CLI and MCP server for an Android prediction app's API"
@@ -14,7 +14,7 @@ categories = ["command-line-utilities"]
 strip = true
 
 [dependencies]
-ureq = { version = "2", default-features = false, features = ["tls"] }
+ureq = { version = "2", default-features = false, features = ["tls", "socks-proxy"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"

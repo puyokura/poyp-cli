@@ -144,6 +144,25 @@ pub fn run(client: &Client) -> AppResult<Report> {
         status: None,
     });
 
+    // Which proxy the environment asked for, with credentials masked. A
+    // rejected value is a warning: the run continues, but through a direct
+    // connection that may not be reachable.
+    let proxy = client.transport().proxy.clone();
+    checks.push(Check {
+        name: "proxy",
+        level: if proxy.rejected.is_empty() {
+            Level::Ok
+        } else {
+            Level::Warn
+        },
+        detail: if proxy.is_direct() && proxy.rejected.is_empty() {
+            "none configured; connecting directly".to_string()
+        } else {
+            proxy.summary().join("; ")
+        },
+        status: None,
+    });
+
     let state_ok = client.config.state_path.exists();
     if state_ok {
         let state = &client.state;

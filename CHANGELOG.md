@@ -4,6 +4,27 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.3] - 2026-12-13
+
+### 変更点
+
+- プロキシ環境変数に対応した。`https_proxy` / `HTTPS_PROXY` / `http_proxy` / `HTTP_PROXY` / `all_proxy` / `ALL_PROXY` / `no_proxy` / `NO_PROXY` を読み、スキームに応じて使い分ける。
+- 認証付きプロキシに対応した。URL の `user:pass@` を読み、`CONNECT` 時に認証ヘッダを送る。
+- 解釈できない値は無視して直接接続へフォールバックする。接続できないプロキシは直接接続で迂回せず、エラーとして返す。
+- プロキシ資格情報の拒否を「未送信」として分類するようにした。書き込み系で結果不明と誤判定しなかった。
+- `doctor` に `proxy` 検査を追加した。資格情報を伏せたまま、有効なプロキシと無効な変数を表示する。
+
+### 新機能
+
+- `all_proxy` による共通指定と、`no_proxy` によるホスト単位の迂回に対応した。
+- SOCKS4/SOCKS5 プロキシにも対応した（`socks-proxy` を有効化）。
+
+### 注意点
+
+- 認証情報は `CONNECT` 経路でのみ送る。HTTP プロキシ経由で `http:` の宛先へ認証付きで接続する場合は、プロキシ側が資格情報を要求しない構成が必要になる。
+- `no_proxy` の CIDR 表記は解釈しない。該当エントリは一致せず、その宛先はプロキシ経由のままとなる。
+- プロキシを経由しても、証明書検証は従来どおり行う。TLS を終端するプロキシでは、そのルート証明書が端末に信頼されている必要がある。
+
 ## [0.1.2] - 2026-12-08
 
 ### 変更点
@@ -80,6 +101,7 @@ All notable changes to this project are documented here. The format follows
   `poyp operations` が各項目に付して出力する。
 - API の応答は時点依存であり、項目名は安定だが値は安定しない。
 
+[0.1.3]: https://github.com/puyokura/poyp-cli/releases/tag/v0.1.3
 [0.1.2]: https://github.com/puyokura/poyp-cli/releases/tag/v0.1.2
 [0.1.1]: https://github.com/puyokura/poyp-cli/releases/tag/v0.1.1
 [0.1.0]: https://github.com/puyokura/poyp-cli/releases/tag/v0.1.0

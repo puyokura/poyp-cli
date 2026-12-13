@@ -195,6 +195,33 @@ poyp auth logout            # delete the state file
 
 No command prints a token value: only presence, length, kind and timestamps.
 
+## Proxy
+
+The client honours the conventional proxy variables, so a machine that can only
+reach the internet through a proxy needs no configuration change:
+
+| variable | used for |
+|---|---|
+| `https_proxy` / `HTTPS_PROXY` | `https:` targets |
+| `http_proxy` / `HTTP_PROXY` | `http:` targets |
+| `all_proxy` / `ALL_PROXY` | either scheme, when the scheme-specific one is unset |
+| `no_proxy` / `NO_PROXY` | hosts to reach directly |
+
+Lower-case is read first, then upper-case. Credentials go in the URL
+(`http://user:pass@host:port`); they are sent on `CONNECT` and never printed.
+
+Behaviour when things are imperfect:
+
+- no variable set: direct connection, as before;
+- a value the HTTP stack cannot parse: that variable is ignored and the run
+  continues directly, and `doctor` reports it under `proxy` as unusable;
+- a proxy that cannot be reached: the request fails rather than silently going
+  direct, because a proxy-required network would otherwise leak traffic;
+- rejected proxy credentials: exit `3` (nothing was sent), not a retry of the
+  request.
+
+`poyp doctor` prints a `proxy` line with credentials masked.
+
 ## Safety gates
 
 Every operation that changes state, spends points or coins, or claims a reward
@@ -263,11 +290,13 @@ even when the device's own access token has aged out.
 ## Development
 
 ```sh
-cargo test              # 103 tests: 74 unit + 29 integration against local mocks
+cargo test              # 123 tests: 85 unit + 38 integration against local mocks
 cargo build --release
 cargo clippy --all-targets
 ```
 
+`tests/proxy.rs` drives the binary through a local forwarding proxy —
+`http_proxy`, `no_proxy`, credentials, a dead proxy, and an unusable value.
 `tests/mock_server.rs` covers request classification, exit codes, and the
 confirmation gate; `tests/refresh.rs` covers renewal, rotation persistence, the
 single-send guarantee for writes, and a refused refresh token; `tests/rotation.rs`
@@ -287,6 +316,7 @@ src/routes.rs     the route table
 src/ops.rs        query keys and body shapes per operation
 src/auth.rs       token validation, renewal, storage, status
 src/lock.rs       cross-process exclusive lock around renewal
+src/proxy.rs      proxy selection from the environment
 src/adbimport.rs  `auth import-adb`
 src/doctor.rs     diagnostics
 src/tool.rs       operation catalog shared by CLI and MCP

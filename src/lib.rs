@@ -12,6 +12,7 @@ pub mod http;
 pub mod lock;
 pub mod mcp;
 pub mod ops;
+pub mod proxy;
 pub mod routes;
 pub mod state;
 pub mod table;
