@@ -91,6 +91,11 @@ fn forward(
     log: Arc<ProxyLog>,
     credentials: Option<(String, String)>,
 ) -> std::io::Result<()> {
+    // Every read is bounded: a peer that stops talking must not stall the
+    // whole test process.
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+    let _ = client.set_read_timeout(Some(LIMIT));
+    let _ = client.set_write_timeout(Some(LIMIT));
     let mut reader = BufReader::new(client.try_clone()?);
     let mut request_line = String::new();
     reader.read_line(&mut request_line)?;
@@ -151,41 +156,39 @@ fn forward(
     // this proxy only needs to carry everything through unchanged.
     if method.eq_ignore_ascii_case("CONNECT") {
         let mut upstream = TcpStream::connect(&target)?;
+        let _ = upstream.set_read_timeout(Some(LIMIT));
+        let _ = upstream.set_write_timeout(Some(LIMIT));
         client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")?;
         client.flush()?;
+
+        // Relay with a bounded budget instead of joining a reader thread: the
+        // test only needs the tunnel to exist, and the peer may speak TLS at
+        // a plain origin, so the exchange can fail by design.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
         let mut client_reader = reader;
-        let mut upstream_writer = upstream.try_clone()?;
-        let up = {
-            thread::spawn(move || {
-                let mut buf = [0u8; 8192];
-                loop {
-                    match client_reader.read(&mut buf) {
+        let mut buf = [0u8; 8192];
+        while std::time::Instant::now() < deadline {
+            match client_reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if upstream.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                    // Echo whatever the origin answers, if it answers.
+                    match upstream.read(&mut buf) {
                         Ok(0) => break,
-                        Ok(n) => {
-                            if upstream_writer.write_all(&buf[..n]).is_err() {
+                        Ok(m) => {
+                            if client.write_all(&buf[..m]).is_err() {
                                 break;
                             }
                         }
                         Err(_) => break,
                     }
                 }
-                let _ = upstream_writer.flush();
-            })
-        };
-        let mut buf = [0u8; 8192];
-        loop {
-            match upstream.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    if client.write_all(&buf[..n]).is_err() {
-                        break;
-                    }
-                }
                 Err(_) => break,
             }
         }
-        let _ = up.join();
-        return Ok(());
+        return client.flush();
     }
 
     // The origin is the absolute URI in the request line.
@@ -279,6 +282,8 @@ impl Origin {
                 let Ok(mut stream) = stream else { continue };
                 let hits = hits_thread.clone();
                 thread::spawn(move || {
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                    let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(2)));
                     let mut reader = BufReader::new(stream.try_clone().expect("clone"));
                     let mut line = String::new();
                     let _ = reader.read_line(&mut line);
